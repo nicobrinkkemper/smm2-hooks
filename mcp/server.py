@@ -241,8 +241,8 @@ def edit_records(type: int | None = None, timeout: float = 5.0) -> dict:
 
 
 @tool(exclusive=True)
-def game_input(buttons: str = "", ms: int = 120, stick: str = "") -> dict:
-    """Press buttons through the hook mod, e.g. 'A', 'B', 'MINUS', 'L+R', 'RIGHT', 'B+MINUS', and/or hold the left stick at stick='lx,ly' (each -32767..32767; '32767,0' is full right; in the editor, X first gives the finger cursor that the stick scrolls). Works in every scene. 'ui' is ui_screen from the first snapshot taken after the press was released."""
+def game_input(buttons: str = "", ms: int = 120, stick: str = "", tap: str = "", tap_frames: int = 4) -> dict:
+    """Press buttons through the hook mod, e.g. 'A', 'B', 'MINUS', 'L+R', 'RIGHT', 'B+MINUS', and/or hold the left stick at stick='lx,ly' (each -32767..32767; '32767,0' is full right; in the editor, X first gives the finger cursor that the stick scrolls). Or touch the screen: tap='x,y' in 1280x720 screen pixels (y down) puts a finger there for tap_frames game frames (60 a second), with `buttons` held meanwhile; ms and stick are not used then. Works in every scene. 'ui' is ui_screen from the first snapshot taken after the press was released."""
     import ui_probe  # noqa: WPS433
     try:
         lx, ly = (int(v) for v in stick.split(",")) if stick else (0, 0)
@@ -250,9 +250,26 @@ def game_input(buttons: str = "", ms: int = 120, stick: str = "") -> dict:
         return {"error": f"stick {stick!r}: want 'lx,ly', e.g. '32767,0'"}
     if not (-32767 <= lx <= 32767 and -32767 <= ly <= 32767):
         return {"error": f"stick {stick!r}: each axis is -32767..32767"}
+    point = None
+    if tap:
+        try:
+            point = tuple(int(v) for v in tap.split(","))
+            if len(point) != 2:
+                raise ValueError
+        except ValueError:
+            return {"error": f"tap {tap!r}: want 'x,y' in screen pixels, e.g. '640,360'"}
+        if stick:
+            return {"error": "tap and stick: one or the other"}
     before = ui_probe.observe(_ui_screen())
     g = _game()
-    g.press(buttons or 0, ms=ms, lx=lx, ly=ly)
+    if point:
+        try:
+            g.tap(*point, frames=tap_frames, buttons=buttons or 0)
+        except ValueError as e:
+            return {"error": str(e)}
+        ms = tap_frames * 1000 // 60
+    else:
+        g.press(buttons or 0, ms=ms, lx=lx, ly=ly)
     ui = None
     if before.get("tick") is not None:
         released = before["tick"] + ms * 60 // 1000
@@ -262,7 +279,7 @@ def game_input(buttons: str = "", ms: int = 120, stick: str = "") -> dict:
             if (ui.get("tick") or 0) > released:
                 break
             time.sleep(0.05)
-    return {"pressed": buttons, "stick": stick or None, "ms": ms, "status": eden.read_status(P), "ui": ui}
+    return {"pressed": buttons, "stick": stick or None, "tap": tap or None, "ms": ms, "status": eden.read_status(P), "ui": ui}
 
 
 @tool(exclusive=True)

@@ -242,9 +242,13 @@ class Game:
 
     # ── Input ───────────────────────────────────────────────
 
-    def _write_input(self, buttons=0, lx=0, ly=0):
-        """Write raw input to input.bin. Retries on permission error (NTFS lock)."""
+    def _write_input(self, buttons=0, lx=0, ly=0, tap=None):
+        """Write raw input to input.bin. Retries on permission error (NTFS lock).
+        tap is (x, y, frames, seq), appended after the sticks; without it the
+        file ends there, which leaves a tap the mod is holding alone."""
         data = struct.pack('<Qii', buttons, lx, ly)
+        if tap:
+            data += struct.pack('<iiII', *tap)
         for attempt in range(5):
             try:
                 with open(self.input_path, 'wb') as f:
@@ -271,6 +275,21 @@ class Game:
         mask = self._parse_buttons(buttons)
         self._write_input(mask, lx, ly)
         time.sleep(ms / 1000)
+        self._write_input(0)
+
+    def tap(self, x, y, frames=4, buttons=0):
+        """Touch the screen at (x, y), in 1280x720 screen pixels with y down,
+        for `frames` game frames (60 a second), with button(s) held meanwhile.
+        The mod counts the frames; this returns once they have passed."""
+        if not (0 <= x < 1280 and 0 <= y < 720):
+            raise ValueError(f"tap ({x}, {y}): the screen is 1280x720")
+        if not 1 <= frames <= 600:
+            raise ValueError(f"tap frames {frames}: 1..600")
+        mask = self._parse_buttons(buttons)
+        # The mod starts a tap when seq changes, so each one needs its own.
+        seq = (time.time_ns() // 1000 & 0xFFFFFFFF) or 1
+        self._write_input(mask, tap=(int(x), int(y), int(frames), seq))
+        time.sleep((frames + 4) / 60)  # the mod reads the file every 2 frames and starts on the next
         self._write_input(0)
 
     def hold(self, buttons, ms=1000):

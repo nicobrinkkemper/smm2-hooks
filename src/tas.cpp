@@ -21,7 +21,7 @@ namespace tas {
 //    Good for reproducible test sequences.
 //
 // 2. LIVE MODE: polls sd:/smm2-hooks/input.bin every frame
-//    8 bytes: buttons(u64). Written by host, read by hook.
+//    buttons(u64), sticks, and a tap on the touch screen. Written by host, read by hook.
 //    Good for real-time remote control from WSL.
 //
 // If tas.csv exists → script mode. Otherwise → live mode.
@@ -84,10 +84,18 @@ static bool load_script() {
 }
 
 // --- Live mode ---
+// input.bin: buttons(u64) lx(i32) ly(i32), then optionally a tap:
+// x(i32) y(i32) frames(u32) seq(u32). A file that stops after the sticks
+// leaves a running tap alone.
 struct LiveInput {
     uint64_t buttons;
     int32_t stick_lx;
     int32_t stick_ly;
+    bool has_tap;
+    int32_t tap_x;
+    int32_t tap_y;
+    uint32_t tap_frames;
+    uint32_t tap_seq;
 };
 
 static bool live_mode = false;
@@ -97,7 +105,7 @@ static bool read_live_input(LiveInput& out) {
     if (nn::fs::OpenFile(&f, "sd:/smm2-hooks/input.bin", nn::fs::MODE_READ) != 0)
         return false;
 
-    uint8_t buf[16];
+    uint8_t buf[32];
     size_t bytes_read = 0;
     nn::fs::ReadFile(&bytes_read, f, 0, buf, sizeof(buf));
     nn::fs::CloseFile(f);
@@ -111,9 +119,40 @@ static bool read_live_input(LiveInput& out) {
             out.stick_lx = 0;
             out.stick_ly = 0;
         }
+        out.has_tap = bytes_read >= 32;
+        if (out.has_tap) {
+            std::memcpy(&out.tap_x, buf + 16, 4);
+            std::memcpy(&out.tap_y, buf + 20, 4);
+            std::memcpy(&out.tap_frames, buf + 24, 4);
+            std::memcpy(&out.tap_seq, buf + 28, 4);
+        }
         return true;
     }
     return false;
+}
+
+// --- Tap ---
+// A tap is one finger down at a screen point from the frame after its seq is
+// first read, for tap_len frames. The frames are counted here, so the host's
+// timing does not decide how long the game sees the finger.
+static bool tap_first_read = true;
+static uint32_t tap_seq = 0;
+static uint32_t tap_start = 0;
+static uint32_t tap_len = 0;
+static int32_t tap_x = 0;
+static int32_t tap_y = 0;
+
+static void update_tap(const LiveInput& inp) {
+    // The tap a file from an earlier session still holds is not replayed.
+    bool first = tap_first_read;
+    tap_first_read = false;
+    if (!inp.has_tap || inp.tap_seq == tap_seq) return;
+    tap_seq = inp.tap_seq;
+    if (first || inp.tap_frames == 0) return;
+    tap_x = inp.tap_x;
+    tap_y = inp.tap_y;
+    tap_len = inp.tap_frames;
+    tap_start = frame::current() + 1;  // whole frames, whichever of pad and touch the game reads first
 }
 
 // --- Shared state ---
@@ -161,6 +200,7 @@ static void update_input() {
             cur_buttons = inp.buttons;
             cur_lx = inp.stick_lx;
             cur_ly = inp.stick_ly;
+            update_tap(inp);
         }
     }
 }
@@ -188,6 +228,35 @@ static HkTrampoline<int, nn::hid::full_key_state*, int, const uint32_t&> npad_fu
         return written;
     });
 
+// The touch screen as the game reads it: GetTouchScreenState<5> is the live
+// reader (sead's touch panel, what the editor's taps come from);
+// GetTouchScreenState<1> has one caller, sub_71008AB060 (3.0.3). Both get the
+// tap as their first and only finger.
+static void inject_touch(nn::hid::touch_screen_state* out) {
+    uint32_t at = frame::current() - tap_start;
+    if (tap_len == 0 || at >= tap_len) return;
+    out->count = 1;
+    nn::hid::touch_state& t = out->touches[0];
+    t = {};
+    t.attributes = (at == 0 ? nn::hid::TOUCH_START : 0) | (at == tap_len - 1 ? nn::hid::TOUCH_END : 0);
+    t.x = tap_x;
+    t.y = tap_y;
+    t.diameter_x = 15;
+    t.diameter_y = 15;
+}
+
+static HkTrampoline<void, nn::hid::touch_screen_state*> touch_screen_1_hook =
+    hk::hook::trampoline([](nn::hid::touch_screen_state* out) -> void {
+        touch_screen_1_hook.orig(out);
+        inject_touch(out);
+    });
+
+static HkTrampoline<void, nn::hid::touch_screen_state*> touch_screen_5_hook =
+    hk::hook::trampoline([](nn::hid::touch_screen_state* out) -> void {
+        touch_screen_5_hook.orig(out);
+        inject_touch(out);
+    });
+
 uint32_t input_poll_count() {
     return s_input_poll_count;
 }
@@ -208,6 +277,8 @@ void init() {
     }
 
     npad_fullkey_hook.installAtSym<"_ZN2nn3hid13GetNpadStatesEPNS0_16NpadFullKeyStateEiRKj">();
+    touch_screen_1_hook.installAtSym<"_ZN2nn3hid19GetTouchScreenStateILm1EEEvPNS0_16TouchScreenStateIXT_EEE">();
+    touch_screen_5_hook.installAtSym<"_ZN2nn3hid19GetTouchScreenStateILm5EEEvPNS0_16TouchScreenStateIXT_EEE">();
 }
 
 } // namespace tas
