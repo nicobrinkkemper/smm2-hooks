@@ -30,5 +30,28 @@ namespace nn {
             int32_t sr_y;
             uint32_t attributes;
         };
+
+        constexpr uint32_t TOUCH_START = 1;  // TouchAttribute: the sample the finger came down on
+        constexpr uint32_t TOUCH_END = 2;    // and the last one it is still down on
+
+        struct touch_state {
+            int64_t delta_time_ns;
+            uint32_t attributes;
+            int32_t finger_id;
+            int32_t x;  // 1280x720 screen pixels, y down
+            int32_t y;
+            int32_t diameter_x;
+            int32_t diameter_y;
+            int32_t rotation_angle;
+            int32_t reserved;
+        };
+
+        // TouchScreenState<N>, for any N: the touches follow the header.
+        struct touch_screen_state {
+            int64_t sample;
+            int32_t count;
+            int32_t reserved;
+            touch_state touches[1];
+        };
     }
 }

@@ -7,6 +7,8 @@ the MCP server's dependencies:
 """
 import dataclasses
 import json
+import os
+import struct
 import sys
 import tempfile
 import threading
@@ -236,6 +238,42 @@ class GameBoot(unittest.TestCase):
         for bad in ("32767", "a,b", "0,40000"):
             self.assertIn("error", PLAIN["game_input"](stick=bad))
         self.assertEqual(len(presses), 2)
+
+    def test_tap(self):
+        taps = []
+        game = types.SimpleNamespace(tap=lambda x, y, frames, buttons: taps.append((x, y, frames, buttons)))
+        with mock.patch.object(server, "_game", lambda: game):
+            out = PLAIN["game_input"](tap="375,216", tap_frames=6)
+            PLAIN["game_input"]("ZL", tap="0,719")
+            for bad in ({"tap": "375"}, {"tap": "a,b"}, {"tap": "1,2,3"}, {"tap": "375,216", "stick": "0,32767"}):
+                self.assertIn("error", PLAIN["game_input"](**bad))
+        self.assertEqual(taps, [(375, 216, 6, 0), (0, 719, 4, "ZL")])
+        self.assertEqual((out["tap"], out["ms"]), ("375,216", 100))
+
+    def test_tap_file(self):
+        """Game.tap: the tap rides behind the sticks in input.bin under a seq
+        of its own, and the release that follows leaves it out."""
+        import smm2
+        with tempfile.TemporaryDirectory() as d:
+            g = smm2.Game.__new__(smm2.Game)
+            g.input_path = os.path.join(d, "input.bin")
+            files = []
+            with mock.patch.object(smm2.time, "sleep", lambda s: files.append((Path(g.input_path).read_bytes(), s))):
+                g.tap(375, 216, frames=6)
+                g.tap(375, 216, frames=6, buttons="ZL")
+                for bad in ((1280, 0), (0, 720), (-1, 5)):
+                    with self.assertRaises(ValueError):
+                        g.tap(*bad)
+                with self.assertRaises(ValueError):
+                    g.tap(5, 5, frames=0)
+            self.assertEqual(len(files), 2)
+            (first, slept), (second, _) = files
+            self.assertEqual(struct.unpack("<QiiiiI", first[:28]), (0, 0, 0, 375, 216, 6))
+            self.assertEqual(struct.unpack("<Q", second[:8]), (smm2.BTN["ZL"],))
+            seqs = [struct.unpack("<I", f[28:32])[0] for f in (first, second)]
+            self.assertTrue(seqs[0] and seqs[1] and seqs[0] != seqs[1])
+            self.assertGreaterEqual(slept, 6 / 60)
+            self.assertEqual(Path(g.input_path).read_bytes(), bytes(16))
 
 
 if __name__ == "__main__":

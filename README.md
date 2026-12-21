@@ -110,6 +110,11 @@ Common tasks, from an agent (MCP tools) or a shell (`mcp/.venv/bin/python mcp/ct
   Real courses pass the game's own checks; generated ones may not.
 - **Move around the editor:** `game_input` with `"X"` (finger cursor), then
   `{"stick":"0,32767","ms":5000}` scrolls up.
+- **Tap the touch screen:** `game_input` with `{"tap":"375,216","tap_frames":6}`
+  puts a finger at that point (1280x720 screen pixels, y down) for six game
+  frames. In the editor a tap on an empty cell places the palette's part there;
+  `edit_records` shows it. The game reads the touch screen while docked, as
+  every launch here is.
 - **Play a course in Coursebot:** `level_install` into a slot, then
   `game_boot` with `target: "coursebot"` and that slot. A Coursebot visit deletes
   courses the game finds invalid, so every boot first backs up all slots to
